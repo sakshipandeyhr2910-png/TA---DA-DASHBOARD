@@ -77,9 +77,13 @@ If a field is not legible or absent, return empty string for it.`;
 // create-tabill route (trainer submit) and by the claims DELETE handler below, which now voids
 // the RMS record instead of just refusing to delete locally.
 // Submission freeze (2026-11-27): no NEW claims may be submitted from this dashboard. Existing
-// claims stay fully editable (HR review, approve, pay, reopen). Set CLAIM_SUBMISSIONS_OPEN=true in
-// the Vercel env to reopen submissions.
-const SUBMISSIONS_CLOSED = process.env.CLAIM_SUBMISSIONS_OPEN !== 'true';
+// claims stay fully editable (HR review, approve, pay, reopen). Set CLAIM_SUBMISSIONS_CLOSED=true in
+// the Vercel env to freeze submissions again.
+const SUBMISSIONS_CLOSED = process.env.CLAIM_SUBMISSIONS_CLOSED === 'true';
+// Date cutoff (2026-12-04): new claims may only cover dates up to and including this day.
+const CLAIM_CUTOFF_DATE = '2026-10-30';
+const CLAIM_CUTOFF_MSG = 'Claims can only be submitted for dates up to 30 Oct 2026. Claims involving November 2026 or later are not accepted on this dashboard.';
+const exceedsCutoff = (...dates) => dates.some(d => d && String(d).slice(0, 10) > CLAIM_CUTOFF_DATE);
 const SUBMISSIONS_CLOSED_MSG = 'New TA/DA claim submissions are closed on this dashboard.';
 
 async function upsertRmsTABill({ TABillID, EmpID, From, To, Advance, TADAAmt, EmpRemark, IsSubmitted, scids }) {
@@ -205,6 +209,10 @@ export default async function handler(req, res) {
     // existing one is still allowed.
     if (SUBMISSIONS_CLOSED && TABillID == null) {
       return res.status(403).json({ error: SUBMISSIONS_CLOSED_MSG });
+    }
+    // Date cutoff: only for new bills (existing bills may already span later dates).
+    if (TABillID == null && exceedsCutoff(From, To)) {
+      return res.status(403).json({ error: CLAIM_CUTOFF_MSG });
     }
     try {
       const tokUser     = process.env.KOENIG_TABILL_USER || 'TaDaPanel';
@@ -356,13 +364,17 @@ export default async function handler(req, res) {
       // Submission freeze: a non-Draft save is only allowed for a claim that was already
       // submitted (row exists and is not a Draft). Brand-new claims, and drafts being
       // converted into submissions, are rejected.
-      if (SUBMISSIONS_CLOSED && claim.status !== 'Draft') {
+      if (claim.status !== 'Draft') {
         let alreadySubmitted = false;
         try {
           const ex = await db.execute({ sql: 'SELECT status FROM claims WHERE id = ?', args: [claim.claimId] });
           alreadySubmitted = ex.rows.length > 0 && ex.rows[0].status !== 'Draft';
         } catch { /* treat lookup failure as not-submitted: fail closed */ }
-        if (!alreadySubmitted) return res.status(403).json({ error: SUBMISSIONS_CLOSED_MSG });
+        if (!alreadySubmitted) {
+          if (SUBMISSIONS_CLOSED) return res.status(403).json({ error: SUBMISSIONS_CLOSED_MSG });
+          // Date cutoff applies to brand-new submissions only; existing claims stay editable.
+          if (exceedsCutoff(claim.claimStartDate, claim.claimEndDate)) return res.status(403).json({ error: CLAIM_CUTOFF_MSG });
+        }
       }
       // rmsTABillId is set once (async, fire-and-forget) shortly AFTER the initial claim save
       // completes. If some other action re-saves the claim from a stale in-memory copy fetched

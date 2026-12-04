@@ -9,7 +9,7 @@ import {
   Edit3, ChevronDown, ChevronUp, Plane, ExternalLink, DollarSign, MessageSquare,
 } from 'lucide-react';
 import type { User } from '../types';
-import { SUBMISSIONS_CLOSED } from '../config';
+import { SUBMISSIONS_CLOSED, CLAIM_CUTOFF_DATE, CLAIM_CUTOFF_MSG } from '../config';
 import SubmissionsClosedBanner from '../components/SubmissionsClosedBanner';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -4474,6 +4474,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
   async function handleSubmit() {
     // Submission freeze (2026-11-27) — mirrored server-side in api/turso.js (SUBMISSIONS_CLOSED).
     if (SUBMISSIONS_CLOSED) { setSubmitError('New TA/DA claim submissions are closed on this dashboard.'); return; }
+    if ((fromDate && fromDate > CLAIM_CUTOFF_DATE) || (toDate && toDate > CLAIM_CUTOFF_DATE)) { setSubmitError(CLAIM_CUTOFF_MSG); return; }
     const stillUploading = travelBills.some(b => b.receiptData === '…uploading') || miscExpenses.some(m => m.receiptData === '…uploading');
     if (stillUploading) { setSubmitError('Please wait — file attachments are still uploading.'); return; }
 
@@ -5179,7 +5180,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
             <div className="flex-1 min-w-[150px]">
               <label className="block text-xs font-medium text-gray-500 mb-1">From Date</label>
               <div className="relative">
-                <input type="date" className={inputCls} value={fromDate} max={today}
+                <input type="date" className={inputCls} value={fromDate} max={today < CLAIM_CUTOFF_DATE ? today : CLAIM_CUTOFF_DATE}
                   onChange={e => { setFromDate(e.target.value); setFetched(false); setFetchStatus('idle'); }} />
                 <Calendar size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
               </div>
@@ -5187,7 +5188,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
             <div className="flex-1 min-w-[150px]">
               <label className="block text-xs font-medium text-gray-500 mb-1">To Date</label>
               <div className="relative">
-                <input type="date" className={inputCls} value={toDate} min={fromDate} max={today}
+                <input type="date" className={inputCls} value={toDate} min={fromDate} max={today < CLAIM_CUTOFF_DATE ? today : CLAIM_CUTOFF_DATE}
                   onChange={e => { setToDate(e.target.value); setFetched(false); setFetchStatus('idle'); }} />
                 <Calendar size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
               </div>

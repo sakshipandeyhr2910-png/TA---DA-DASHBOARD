@@ -8,7 +8,7 @@ import {
 import type { User } from '../types';
 import { saveClaim, clearDraftWizard } from '../services/storageService';
 import { formatDate, formatINR } from '../services/calculationEngine';
-import { SUBMISSIONS_CLOSED } from '../config';
+import { SUBMISSIONS_CLOSED, CLAIM_CUTOFF_DATE, CLAIM_CUTOFF_MSG } from '../config';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -2000,6 +2000,7 @@ export default function CreateClaim({ currentUser }: { currentUser?: User }) {
 
   const handleSubmit = async () => {
     if (SUBMISSIONS_CLOSED) { alert('New TA/DA claim submissions are closed on this dashboard.'); return; }
+    if ((d.claimFrom && d.claimFrom > CLAIM_CUTOFF_DATE) || (d.claimTo && d.claimTo > CLAIM_CUTOFF_DATE)) { alert(CLAIM_CUTOFF_MSG); return; }
     setSubmitting(true);
     await new Promise(r => setTimeout(r, 1200));
     saveClaim({
