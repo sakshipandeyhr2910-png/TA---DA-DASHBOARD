@@ -9,6 +9,7 @@ import {
   Edit3, ChevronDown, ChevronUp, Plane, ExternalLink, DollarSign, MessageSquare,
 } from 'lucide-react';
 import type { User } from '../types';
+import { useDatedRates, getCachedRatesForDate } from '../lib/currencyRates';
 import { SUBMISSIONS_CLOSED, CLAIM_CUTOFF_DATE, CLAIM_CUTOFF_MSG } from '../config';
 import SubmissionsClosedBanner from '../components/SubmissionsClosedBanner';
 
@@ -2446,6 +2447,9 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
   // rates[cur] = how many `cur` per 1 USD; convert to INR-per-foreign via rates['INR']/rates[cur]
   const [fxRates, setFxRates] = useState<Record<string, number>>({ USD: 84, AED: 22.9, EUR: 91, GBP: 107, SGD: 63 });
   const [fxUpdatedAt, setFxUpdatedAt] = useState('');
+  // True when editing/resubmitting a claim that was submitted before date-of-travel FX existed —
+  // such claims keep their original (live-rate) conversion; nothing about them changes.
+  const [legacyFx, setLegacyFx] = useState(false);
   const [fxSource, setFxSource] = useState('');
   useEffect(() => {
     import('../lib/currencyRates').then(({ fetchLiveRates }) => {
@@ -4225,8 +4229,24 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
     });
   }, [fetched, fromDate, toDate, today, assignments, allNearbyAssignments, primaryCountry, leaveDates, pmsFlights, pmsAccom, lodgingEntries, currentUser?.trainerId]);
 
-  // Live FX rates (fetched on mount from /api/fx-rates); falls back to fxRates state
-  const FX_TO_INR = fxRates;
+  // FX: every foreign amount is converted at the rate on ITS OWN DATE (DA day / travel date /
+  // expense date), not today's rate. Historical rates are loaded per date; until a date's rates
+  // arrive (or if unavailable) the live rate in fxRates is used as a fallback.
+  const fxDates = useMemo(() => [
+    ...daRows.filter(r => r.currency !== 'INR' && r.amount > 0).map(r => r.iso),
+    ...travelBills.filter(b => b.currency && b.currency !== 'INR').map(b => b.date),
+    ...miscExpenses.filter(e => e.currency && e.currency !== 'INR').map(e => e.date),
+  ], [daRows, travelBills, miscExpenses]);
+  const fxDatedVersion = useDatedRates(fxDates);
+  // INR per 1 unit of `cur` on `date`
+  const rateOn = useCallback((cur: string, date: string | undefined | null): number => {
+    if (!cur || cur === 'INR') return 1;
+    if (legacyFx) return fxRates[cur] ?? 0;
+    const d = getCachedRatesForDate(date);
+    if (d && d[cur] && d.INR) return d.INR / d[cur];
+    return fxRates[cur] ?? 0;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fxRates, fxDatedVersion, legacyFx]);
 
   // INR-only DA total (used in grandTotal and INR displays)
   const autoDATotal = useMemo(
@@ -4241,27 +4261,39 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
     }, {}),
     [daRows],
   );
-  // Foreign DA converted to INR equivalent (for grand total)
+  // Foreign DA converted to INR day by day at each day's own rate (for grand total)
   const foreignDATotalINR = useMemo(
-    () => Object.entries(foreignDAMap).reduce((sum, [cur, amt]) => sum + amt * (FX_TO_INR[cur] ?? 0), 0),
-    [foreignDAMap],
+    () => daRows.filter(r => r.currency !== 'INR' && r.amount > 0).reduce((sum, r) => sum + r.amount * rateOn(r.currency, r.iso), 0),
+    [daRows, rateOn],
   );
+  // Display-only: INR-per-unit shown in the summary. For currencies with DA this is the effective
+  // (amount-weighted) rate across the DA days, so `amount × rate` equals the date-wise INR total;
+  // other currencies show the live rate.
+  const FX_TO_INR = useMemo<Record<string, number>>(() => {
+    const out: Record<string, number> = { ...fxRates };
+    for (const cur of Object.keys(foreignDAMap)) {
+      const amt = foreignDAMap[cur];
+      const inr = daRows.filter(r => r.currency === cur && r.amount > 0).reduce((s, r) => s + r.amount * rateOn(cur, r.iso), 0);
+      if (amt > 0 && inr > 0) out[cur] = parseFloat((inr / amt).toFixed(4));
+    }
+    return out;
+  }, [fxRates, foreignDAMap, daRows, rateOn]);
   const travelTotal = useMemo(
     () => travelBills.reduce((s, b) => {
-      const inr = b.currency && b.currency !== 'INR' ? b.amount * (FX_TO_INR[b.currency] ?? 0) : b.amount;
+      const inr = b.currency && b.currency !== 'INR' ? b.amount * rateOn(b.currency, b.date) : b.amount;
       return s + inr;
     }, 0),
-    [travelBills, FX_TO_INR],
+    [travelBills, rateOn],
   );
-  // Converts each expense to INR at the live FX rate before summing — mirrors
+  // Converts each expense to INR at the rate on its own date before summing — mirrors
   // travelTotal above. A foreign-currency amount must never be added to an INR sum
   // as if it were the same currency (e.g. USD -200 is not INR -200).
   const miscTotal = useMemo(
     () => miscExpenses.reduce((s, e) => {
-      const inr = e.currency && e.currency !== 'INR' ? e.amount * (FX_TO_INR[e.currency] ?? 0) : e.amount;
+      const inr = e.currency && e.currency !== 'INR' ? e.amount * rateOn(e.currency, e.date) : e.amount;
       return s + inr;
     }, 0),
-    [miscExpenses, FX_TO_INR],
+    [miscExpenses, rateOn],
   );
   // Grouped by currency — a MYR 7 expense must show as "MYR 7", not be silently
   // relabelled with a rupee symbol by summing it into one INR-formatted number.
@@ -4305,6 +4337,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
       editClaimIdRef.current = editId;
       // Fetch claim header from memory
       const claimHeader = getClaims().find(c => c.claimId === editId);
+      if (!claimHeader || claimHeader.fxBasis !== 'travel-date') setLegacyFx(true);
       if (claimHeader) {
         editBillNoRef.current = claimHeader.billNo ?? '';
         if (claimHeader.claimStartDate) setFromDate(claimHeader.claimStartDate);
@@ -4561,6 +4594,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
       trainingLocation: assignments.map(a => a.city || a.country).filter(Boolean).join(', '),
       claimStartDate: fromDate,
       claimEndDate: toDate,
+      ...(legacyFx ? {} : { fxBasis: 'travel-date' as const }),
       baseCity: 'India',
       destinationCities: [...new Set(assignments.map(a => a.country).filter(Boolean))],
       status: isEditMode ? 'Resubmitted' : 'Submitted',
@@ -6958,9 +6992,9 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
                                 <span>
                                   {CURRENCIES.find(c => c.code === (b.currency || 'INR'))?.symbol ?? '₹'}{' '}
                                   {b.amount.toLocaleString('en-IN')}{b.currency && b.currency !== 'INR' ? ` ${b.currency}` : ''}
-                                  {b.currency && b.currency !== 'INR' && FX_TO_INR[b.currency] && (
+                                  {b.currency && b.currency !== 'INR' && rateOn(b.currency, b.date) > 0 && (
                                     <span className="block text-[10px] text-gray-400 font-normal">
-                                      ≈ {formatINR(b.amount * FX_TO_INR[b.currency])}
+                                      ≈ {formatINR(b.amount * rateOn(b.currency, b.date))} @ ₹{rateOn(b.currency, b.date).toFixed(2)} on {b.date}
                                     </span>
                                   )}
                                 </span>
@@ -7482,7 +7516,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
                     <p>{daRows.filter(r => r.amount > 0).length} eligible day{daRows.filter(r => r.amount > 0).length !== 1 ? 's' : ''} × rate</p>
                     {Object.keys(foreignDAMap).length > 0 && (
                       <p className="text-green-600">
-                        Foreign DA converted @ {Object.entries(foreignDAMap).map(([c]) => `${c} = ₹${FX_TO_INR[c] ?? '?'}`).join(', ')} {fxSource ? `live · ${fxUpdatedAt ? new Date(fxUpdatedAt).toLocaleDateString('en-IN') : ''}` : 'indicative'}
+                        Foreign DA converted @ {Object.entries(foreignDAMap).map(([c]) => `${c} = ₹${FX_TO_INR[c] ?? '?'}`).join(', ')} (avg. of daily rates on each travel date)
                       </p>
                     )}
                     {leaveDates.size > 0 && (
@@ -7674,7 +7708,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
                     <p className="text-2xl font-extrabold">{formatINR(Math.max(0, grandTotal - advanceTotal))}</p>
                     {Object.keys(foreignDAMap).length > 0 && (
                       <p className="text-[10px] opacity-75 mt-0.5">
-                        Incl. {Object.entries(foreignDAMap).map(([c, a]) => `${formatDaCurrency(a, c)} @ ~${FX_TO_INR[c] ?? '?'}₹`).join(' + ')} {fxSource ? `live · ${fxUpdatedAt ? new Date(fxUpdatedAt).toLocaleDateString('en-IN') : ''}` : 'indicative'}
+                        Incl. {Object.entries(foreignDAMap).map(([c, a]) => `${formatDaCurrency(a, c)} @ ~${FX_TO_INR[c] ?? '?'}₹`).join(' + ')} (avg. of daily rates on each travel date)
                       </p>
                     )}
                   </div>
@@ -7768,7 +7802,7 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
                 <p className="text-lg font-extrabold text-blue-700">{formatINR(Math.max(0, grandTotal - advanceTotal))}</p>
                 {Object.keys(foreignDAMap).length > 0 && (
                   <p className="text-[10px] text-gray-400 mt-0.5">
-                    Incl. {Object.entries(foreignDAMap).map(([c, a]) => `${formatDaCurrency(a, c)} @ ~${FX_TO_INR[c] ?? '?'}₹`).join(' + ')} {fxSource ? `live · ${fxUpdatedAt ? new Date(fxUpdatedAt).toLocaleDateString('en-IN') : ''}` : 'indicative'}
+                    Incl. {Object.entries(foreignDAMap).map(([c, a]) => `${formatDaCurrency(a, c)} @ ~${FX_TO_INR[c] ?? '?'}₹`).join(' + ')} (avg. of daily rates on each travel date)
                   </p>
                 )}
               </div>

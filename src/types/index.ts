@@ -298,6 +298,10 @@ export interface ClaimHeader {
   // DA/Travel/Misc INR breakup must use this frozen snapshot instead of today's live rate, so
   // reopening it later never shows different numbers just because exchange rates moved.
   fxRatesSnapshot?: Record<string, number>;
+  // 'travel-date' = foreign amounts converted to INR at the rate on each item's own date (set at
+  // submit, 2026-12-04 onward). Absent on claims submitted earlier, which keep their original
+  // live/snapshot conversion untouched.
+  fxBasis?: 'travel-date';
 }
 
 export type ExpenseType = 'TA' | 'DA' | 'Lodging' | 'Cab' | 'Other';

@@ -5,7 +5,7 @@ import { mockClaims, mockStatusHistory } from '../data/mockClaims';
 import { getClaims, saveClaim, saveClaimAsync, getLineItems, getAdvanceRemaining, refreshClaims, getFromStorage, getPaidDADates, getPaidNonDaLineItems } from '../services/storageService';
 import { sendActionEmail } from '../services/emailService';
 import { mapRawToAssignment, fmtAssignmentDate, normalizeLeave, isApprovedLeave, isPendingLeave, isCancelledLeave, parseDT, parseTM, inferCountryFromCity, type ParsedAssignment, type ParsedLeave } from '../lib/assignmentMapper';
-import { useLiveRates, convertToINR } from '../lib/currencyRates';
+import { useLiveRates, convertToINR, convertToINROnDate, inrPerUnitOnDate, useDatedRates } from '../lib/currencyRates';
 import type { ClaimLineItem } from '../types';
 import ClaimTimeline from '../components/ClaimTimeline';
 import AmountSummary from '../components/AmountSummary';
@@ -565,7 +565,11 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
   // `claim` isn't declared until further down this component — computed lazily inside toINR
   // (called only later in render, well after `claim` exists) rather than eagerly here, to avoid
   // a temporal-dead-zone reference.
-  const toINR = (amount: number, currency: string) => {
+  // Date-of-travel FX applies ONLY to claims stamped fxBasis 'travel-date' (submitted after that
+  // change). Every claim submitted before keeps its original conversion exactly as it was.
+  const dateBasis = () => (claim as unknown as { fxBasis?: string } | undefined)?.fxBasis === 'travel-date';
+  const toINR = (amount: number, currency: string, date?: string) => {
+    if (date && dateBasis()) return convertToINROnDate(amount, currency, date, liveRates);
     const snapshot = (claim as unknown as { fxRatesSnapshot?: Record<string, number> } | undefined)?.fxRatesSnapshot;
     const effectiveRates = (claim?.status === 'Paid' && snapshot) ? snapshot : liveRates;
     return convertToINR(amount, currency, effectiveRates);
@@ -684,6 +688,9 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
     return mockClaims.find((c) => c.claimId === claimId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [claimId, claimRefreshTick]);
+
+  // Load date-of-travel rates (only for claims stamped fxBasis 'travel-date'; no-op otherwise).
+  const fxDatedVersion = useDatedRates(dateBasis() ? [...claimLineItems.map(li => li.date), ...liveAdvances.map(a => a.date)] : []);
 
   // Restore any previously-saved HR overrides for THIS claim once it loads — keyed only on
   // claimId (not claimRefreshTick) so an in-progress local edit isn't clobbered by a
@@ -912,7 +919,7 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
       // strip and My Bills list both read totalClaimedAmount/netPayable directly (no live
       // recompute), so without this the new expense would never show up there at all.
       if (claim) {
-        const addedInr = toINR(newItem.claimedAmount, newItem.currency ?? 'INR');
+        const addedInr = toINR(newItem.claimedAmount, newItem.currency ?? 'INR', newItem.date);
         const newTotal = (claim.totalClaimedAmount ?? 0) + addedInr;
         const newNet = newTotal - (claim.advanceAdjusted ?? 0) - (claim.deductionAmount ?? 0) - (claim.recoverableAmount ?? 0);
         saveClaim({ ...claim, totalClaimedAmount: newTotal, netPayable: newNet } as import('../types').ClaimHeader);
@@ -1430,8 +1437,8 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
 
   // Raw live value from whichever advance checkboxes are CURRENTLY ticked this session.
   const liveCheckedAdvanceINR = useMemo(
-    () => liveAdvances.filter(i => checkedAdvances.has(i.key)).reduce((s, i) => s + toINR(i.amount, i.currency), 0),
-    [liveAdvances, checkedAdvances, liveRates]
+    () => liveAdvances.filter(i => checkedAdvances.has(i.key)).reduce((s, i) => s + toINR(i.amount, i.currency, i.date), 0),
+    [liveAdvances, checkedAdvances, liveRates, fxDatedVersion]
   );
   // The advance list is refetched (and checkedAdvances reset to empty) on every page load —
   // including right after Reopen — so an unchecked session must NOT be read as "no advance".
@@ -2791,21 +2798,21 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
   // no separate idx-remapping that could fall out of sync. Items already paid under the same
   // assignment in another claim are excluded here too, same as already-paid DA days.
   const liveTATotalINR = effectiveTravelItemsFinal.reduce(
-    (s, li) => isPaidElsewhere(li) ? s : s + toINR(li.claimedAmount ?? 0, li.currency ?? 'INR'), 0
+    (s, li) => isPaidElsewhere(li) ? s : s + toINR(li.claimedAmount ?? 0, li.currency ?? 'INR', li.date), 0
   );
 
   const liveMiscTotalINR = effectiveMiscItemsFinal.reduce(
-    (s, li) => isPaidElsewhere(li) ? s : s + toINR(li.claimedAmount ?? 0, li.currency ?? 'INR'), 0
+    (s, li) => isPaidElsewhere(li) ? s : s + toINR(li.claimedAmount ?? 0, li.currency ?? 'INR', li.date), 0
   );
 
   // Grand total in INR — DA (multi-currency) + TA/Cab + Lodging + Misc, all converted to INR
   // Already-paid DA dates (greyed out) are excluded from the DA total so they don't inflate Net Payable.
   const liveGrandTotalINR = (() => {
     const unpaidDaItemsFinal = effectiveDaItemsFinal.filter(li => !paidDaDates.has(li.date ?? ''));
-    const daINR = unpaidDaItemsFinal.reduce((s, li) => s + toINR(li.claimedAmount, li.currency), 0);
+    const daINR = unpaidDaItemsFinal.reduce((s, li) => s + toINR(li.claimedAmount, li.currency, li.date), 0);
     const lodgingINR = claimLineItems
       .filter(li => (li.expenseType as string) === 'Lodging' || (li.expenseType as string) === 'Hotel')
-      .reduce((s, li) => s + toINR(bestAmt(li), li.currency ?? 'INR'), 0);
+      .reduce((s, li) => s + toINR(bestAmt(li), li.currency ?? 'INR', li.date), 0);
     return daINR + liveTATotalINR + liveMiscTotalINR + lodgingINR;
   })();
 
@@ -3658,7 +3665,7 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
                       const cur = li.currency;
                       if (!daGroups[cur]) daGroups[cur] = { amount: 0, inr: 0 };
                       daGroups[cur].amount += li.claimedAmount;
-                      daGroups[cur].inr    += toINR(li.claimedAmount, cur);
+                      daGroups[cur].inr    += toINR(li.claimedAmount, cur, li.date);
                     });
                     return Object.entries(daGroups).map(([cur, { amount, inr }]) => (
                       <div key={`da-${cur}`} className="flex items-center justify-between px-4 py-2.5 rounded-lg bg-green-50 border border-green-100">
@@ -3667,7 +3674,7 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
                           <span className="text-xs font-medium text-gray-700">DA Allowance</span>
                           <span className="text-[11px] text-gray-500">
                             {cur === 'INR' ? `₹${amount.toLocaleString('en-IN')}` : `${cur} ${amount.toLocaleString('en-IN')}`}
-                            {cur !== 'INR' && <span className="text-gray-400 ml-1">@ {(displayRates['INR'] && displayRates[cur] ? Math.round(displayRates['INR'] / displayRates[cur]) : FX_TO_INR[cur] ?? 84)} INR/{cur}</span>}
+                            {cur !== 'INR' && <span className="text-gray-400 ml-1">@ {dateBasis() && amount > 0 ? (inr / amount).toFixed(2) : (displayRates['INR'] && displayRates[cur] ? Math.round(displayRates['INR'] / displayRates[cur]) : FX_TO_INR[cur] ?? 84)} INR/{cur}{dateBasis() ? ' (rate on travel date)' : ''}</span>}
                           </span>
                         </div>
                         <span className="text-sm font-bold text-green-700">₹{inr.toLocaleString('en-IN')}</span>
@@ -3689,7 +3696,7 @@ const ClaimDetail: React.FC<ClaimDetailProps> = ({ currentUser }) => {
                   {(() => {
                     const lodItems = claimLineItems.filter(li => (li.expenseType as string) === 'Lodging' || (li.expenseType as string) === 'Hotel');
                     if (lodItems.length === 0) return null;
-                    const lodTotal = lodItems.reduce((s, li) => s + toINR(li.claimedAmount, li.currency ?? 'INR'), 0);
+                    const lodTotal = lodItems.reduce((s, li) => s + toINR(li.claimedAmount, li.currency ?? 'INR', li.date), 0);
                     return (
                       <div className="flex items-center justify-between px-4 py-2.5 rounded-lg bg-purple-50 border border-purple-100">
                         <div className="flex items-center gap-2">
