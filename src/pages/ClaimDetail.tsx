@@ -5,7 +5,7 @@ import { mockClaims, mockStatusHistory } from '../data/mockClaims';
 import { getClaims, saveClaim, saveClaimAsync, getLineItems, getAdvanceRemaining, refreshClaims, getFromStorage, getPaidDADates, getPaidNonDaLineItems } from '../services/storageService';
 import { sendActionEmail } from '../services/emailService';
 import { mapRawToAssignment, fmtAssignmentDate, normalizeLeave, isApprovedLeave, isPendingLeave, isCancelledLeave, parseDT, parseTM, inferCountryFromCity, type ParsedAssignment, type ParsedLeave } from '../lib/assignmentMapper';
-import { useLiveRates, convertToINR, convertToINROnDate, inrPerUnitOnDate, useDatedRates } from '../lib/currencyRates';
+import { useLiveRates, convertToINR, convertToINROnDate, useDatedRates } from '../lib/currencyRates';
 import type { ClaimLineItem } from '../types';
 import ClaimTimeline from '../components/ClaimTimeline';
 import AmountSummary from '../components/AmountSummary';

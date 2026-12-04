@@ -2446,11 +2446,11 @@ export default function CreateTADABill({ currentUser }: { currentUser?: User }) 
   // Live FX rates from open.er-api.com (same mid-market source as XE)
   // rates[cur] = how many `cur` per 1 USD; convert to INR-per-foreign via rates['INR']/rates[cur]
   const [fxRates, setFxRates] = useState<Record<string, number>>({ USD: 84, AED: 22.9, EUR: 91, GBP: 107, SGD: 63 });
-  const [fxUpdatedAt, setFxUpdatedAt] = useState('');
+  const [, setFxUpdatedAt] = useState('');
   // True when editing/resubmitting a claim that was submitted before date-of-travel FX existed —
   // such claims keep their original (live-rate) conversion; nothing about them changes.
   const [legacyFx, setLegacyFx] = useState(false);
-  const [fxSource, setFxSource] = useState('');
+  const [, setFxSource] = useState('');
   useEffect(() => {
     import('../lib/currencyRates').then(({ fetchLiveRates }) => {
       fetchLiveRates().then(usdRates => {
