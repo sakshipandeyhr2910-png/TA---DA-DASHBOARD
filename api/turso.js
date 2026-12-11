@@ -84,6 +84,9 @@ const SUBMISSIONS_CLOSED = process.env.CLAIM_SUBMISSIONS_CLOSED === 'true';
 const CLAIM_CUTOFF_DATE = '2026-10-30';
 const CLAIM_CUTOFF_MSG = 'Claims can only be submitted for dates up to 30 Oct 2026. Claims involving November 2026 or later are not accepted on this dashboard.';
 const exceedsCutoff = (...dates) => dates.some(d => d && String(d).slice(0, 10) > CLAIM_CUTOFF_DATE);
+// HR-approved exceptions: a claim including any of these assignments may go past the cutoff. Mirrored in src/config.ts.
+const CUTOFF_EXEMPT_ASSIGNMENT_IDS = ['267777']; // TADA-2026-00620
+const hasCutoffExemption = (ids) => Array.isArray(ids) && ids.some(i => CUTOFF_EXEMPT_ASSIGNMENT_IDS.includes(String(i)));
 const SUBMISSIONS_CLOSED_MSG = 'New TA/DA claim submissions are closed on this dashboard.';
 
 async function upsertRmsTABill({ TABillID, EmpID, From, To, Advance, TADAAmt, EmpRemark, IsSubmitted, scids }) {
@@ -199,7 +202,7 @@ export default async function handler(req, res) {
   if (type === 'create-tabill') {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
     const {
-      TABillID, EmpID, From, To, IsSubmitted, Advance, TADAAmt, EmpRemark, scids,
+      TABillID, EmpID, From, To, IsSubmitted, Advance, TADAAmt, EmpRemark, scids, assignmentIds,
       IsSelfSponsored, FreelancerID, Source,
     } = req.body || {};
     if (!EmpID || !From || !To) {
@@ -211,7 +214,7 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: SUBMISSIONS_CLOSED_MSG });
     }
     // Date cutoff: only for new bills (existing bills may already span later dates).
-    if (TABillID == null && exceedsCutoff(From, To)) {
+    if (TABillID == null && exceedsCutoff(From, To) && !hasCutoffExemption(assignmentIds)) {
       return res.status(403).json({ error: CLAIM_CUTOFF_MSG });
     }
     try {
@@ -373,7 +376,7 @@ export default async function handler(req, res) {
         if (!alreadySubmitted) {
           if (SUBMISSIONS_CLOSED) return res.status(403).json({ error: SUBMISSIONS_CLOSED_MSG });
           // Date cutoff applies to brand-new submissions only; existing claims stay editable.
-          if (exceedsCutoff(claim.claimStartDate, claim.claimEndDate)) return res.status(403).json({ error: CLAIM_CUTOFF_MSG });
+          if (exceedsCutoff(claim.claimStartDate, claim.claimEndDate) && !hasCutoffExemption(claim.assignmentIds)) return res.status(403).json({ error: CLAIM_CUTOFF_MSG });
         }
       }
       // rmsTABillId is set once (async, fire-and-forget) shortly AFTER the initial claim save
